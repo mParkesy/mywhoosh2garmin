@@ -3,12 +3,13 @@
 //
 // Env:
 //   MYWHOOSH_EMAIL, MYWHOOSH_PASSWORD   MyWhoosh login
-//   GARMIN_OAUTH1                       JSON from `npm run garmin-login` (lasts ~1 year)
+//   GARMIN_TOKEN                        JSON from `npm run garmin-login`
 //   GARMIN_PRODUCT, GARMIN_SERIAL       device to show the ride as recorded on
 //   LOOKBACK_DAYS                       default 10
 //   STATE_FILE                          default state/synced.json
 //   DRY_RUN=1                           fix files into out/ but don't upload
 
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as mw from "./mywhoosh.ts";
@@ -43,27 +44,64 @@ async function saveState(path: string, state: Record<string, string>) {
   await writeFile(path, JSON.stringify(state, null, 2) + "\n");
 }
 
-class GarminSession {
-  private oauth2?: garmin.OAuth2Token;
-  constructor(private oauth1: garmin.OAuth1Token) {}
+const sleep = (secs: number) => new Promise((r) => setTimeout(r, secs * 1000));
 
-  private get domain() {
-    return this.oauth1.domain || "garmin.com";
-  }
-
-  private async token(forceRefresh = false) {
-    if (forceRefresh || !this.oauth2 || garmin.isExpired(this.oauth2)) {
-      this.oauth2 = await garmin.refreshOAuth2(this.oauth1);
+/** Runs `fn`, waiting and retrying when Garmin says it's rate limited. */
+async function withRateLimitRetry<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  // Overridable for tests
+  const waits = (process.env.GARMIN_RETRY_WAITS ?? "30,90").split(",").map(Number);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof garmin.RateLimitedError) || attempt >= waits.length) throw e;
+      const wait = Math.min(e.retryAfterSecs ?? waits[attempt], 300);
+      console.log(`  ${what}: Garmin rate limited, retrying in ${wait}s…`);
+      await sleep(wait);
     }
-    return this.oauth2;
+  }
+}
+
+/**
+ * Garmin tokens. The GARMIN_TOKEN secret is the starting point; each refresh
+ * usually issues a new refresh token, which is kept in the run's saved state so
+ * the next day's run uses the newest one. Logging in again changes the secret,
+ * and the saved state is then ignored in favour of it.
+ */
+class GarminSession {
+  private token: garmin.GarminToken;
+  private readonly seed: string;
+
+  constructor(
+    secret: garmin.GarminToken,
+    private readonly tokenPath: string,
+    saved?: { seed?: string; token?: garmin.GarminToken },
+  ) {
+    this.seed = createHash("sha256").update(secret.refresh_token).digest("hex");
+    this.token = saved?.seed === this.seed && saved.token ? saved.token : secret;
   }
 
-  /** Upload with one refresh-and-retry on 401, as UploadFIT does in Go. */
+  private async save() {
+    await mkdir(dirname(this.tokenPath), { recursive: true });
+    await writeFile(this.tokenPath, JSON.stringify({ seed: this.seed, token: this.token }) + "\n");
+  }
+
+  private async refresh() {
+    this.token = await withRateLimitRetry("token refresh", () => garmin.refreshToken(this.token));
+    await this.save(); // straight away, so a later failure can't lose the new refresh token
+  }
+
   async upload(fit: Uint8Array, filename: string) {
-    let res = await garmin.uploadFIT(await this.token(), fit, filename, this.domain);
+    if (garmin.expiresSoon(this.token)) await this.refresh();
+    let res = await withRateLimitRetry("upload", async () => {
+      const r = await garmin.uploadFIT(this.token, fit, filename);
+      if (r.status === 429) throw new garmin.RateLimitedError("upload rate limited", r.retryAfterSecs);
+      return r;
+    });
     if (res.status === 401) {
       console.log("  token rejected, refreshing…");
-      res = await garmin.uploadFIT(await this.token(true), fit, filename, this.domain);
+      await this.refresh();
+      res = await garmin.uploadFIT(this.token, fit, filename);
     }
     garmin.checkUploadResult(res.status, res.body);
   }
@@ -86,13 +124,21 @@ async function main() {
 
   let g: GarminSession | undefined;
   if (!dryRun) {
-    let oauth1: garmin.OAuth1Token;
+    let secret: garmin.GarminToken;
     try {
-      oauth1 = JSON.parse(required("GARMIN_OAUTH1"));
+      secret = JSON.parse(required("GARMIN_TOKEN"));
+      if (!secret.refresh_token || !secret.client_id) throw new Error("not a token from this version of garmin-login");
     } catch (e) {
-      throw new Error(`GARMIN_OAUTH1 is missing or not valid JSON — run \`npm run garmin-login\` (${(e as Error).message})`);
+      throw new Error(`GARMIN_TOKEN is missing or invalid — run \`npm run garmin-login\` (${(e as Error).message})`);
     }
-    g = new GarminSession(oauth1);
+    const tokenPath = join(dirname(statePath), "garmin-token.json");
+    let saved;
+    try {
+      saved = JSON.parse(await readFile(tokenPath, "utf8"));
+    } catch {
+      saved = undefined;
+    }
+    g = new GarminSession(secret, tokenPath, saved);
   }
 
   let uploaded = 0;

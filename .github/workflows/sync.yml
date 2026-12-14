@@ -26,8 +26,8 @@ jobs:
 
       - run: npm ci
 
-      # Remembers which rides are already synced. If the cache is ever lost,
-      # Garmin rejects re-uploads as duplicates, so nothing is uploaded twice.
+      # Remembers which rides are already synced, and the newest Garmin token.
+      # If the cache is ever lost, Garmin rejects re-uploads as duplicates.
       - uses: actions/cache/restore@v6
         with:
           path: state
@@ -38,7 +38,7 @@ jobs:
         env:
           MYWHOOSH_EMAIL: ${{ secrets.MYWHOOSH_EMAIL }}
           MYWHOOSH_PASSWORD: ${{ secrets.MYWHOOSH_PASSWORD }}
-          GARMIN_OAUTH1: ${{ secrets.GARMIN_OAUTH1 }}
+          GARMIN_TOKEN: ${{ secrets.GARMIN_TOKEN }}
           GARMIN_PRODUCT: "4536" # fenix 8
           GARMIN_SERIAL: "3509955063"
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}

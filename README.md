@@ -34,7 +34,9 @@ You need Node 22+ on your own machine, for the one-off Garmin login.
    npm install
    npm run garmin-login
    ```
-   If your Garmin account uses two-factor sign-in, it asks for the code too. If you have the GitHub CLI (`gh`), this saves the `GARMIN_OAUTH1` secret for you. Otherwise it prints the value to paste in yourself. The token lasts about a year, and your Garmin password isn't stored anywhere.
+   If your Garmin account uses two-factor sign-in, it asks for the code too. If you have the GitHub CLI (`gh`), this saves the `GARMIN_TOKEN` secret for you. Otherwise it prints the value to paste in yourself. Your Garmin password isn't stored anywhere.
+
+   Each daily run refreshes the token and keeps the newest one in the run's saved state, so this is a one-off. If you log in again, the new secret takes over automatically.
 4. **Do a dry run first.** Go to Actions → *Sync MyWhoosh to Garmin* → Run workflow and tick **Dry run**. Download the `fit-files` artifact from the run and check the files:
    ```bash
    npm run inspect -- mw_123_original.fit mw_123_fixed.fit
@@ -46,7 +48,7 @@ Your watch's product ID and serial number are set in `.github/workflows/sync.yml
 ## When something goes wrong
 
 - If a run fails, GitHub emails you.
-- **About a year in**, Garmin uploads start failing with an auth error. Run `npm run garmin-login` again.
+- **"Garmin token refresh failed"** means Garmin no longer accepts the saved login (for example after a long gap between runs, or if you change your Garmin password). Run `npm run garmin-login` again.
 - **Two-factor sign-in (MFA)** is supported at login: `npm run garmin-login` asks for your code. Daily runs don't need it.
 - MyWhoosh's and Garmin's endpoints are unofficial, so either could change without warning.
 
