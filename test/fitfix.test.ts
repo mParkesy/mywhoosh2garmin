@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Decoder, Encoder, Profile, Stream } from "@garmin/fitsdk";
-import { fixFitFile, summarise } from "../src/fitfix.ts";
+import { describeError, encodeAll, fixFitFile, summarise } from "../src/fitfix.ts";
 
 const N = Profile.MesgNum;
 const DEVICE = { product: 4536, serialNumber: 3509955063 };
@@ -99,4 +99,46 @@ test("rejects non-activity files", () => {
   const enc: any = new Encoder();
   enc.onMesg(N.FILE_ID, { type: "course", manufacturer: "development", product: 0 });
   assert.throws(() => fixFitFile(enc.close(), DEVICE), /not an activity file/);
+});
+
+test("keeps developer fields (MyWhoosh may add its own data)", () => {
+  const t = new Date("2026-11-28T08:00:00Z");
+  const devId = { developerDataIndex: 0, applicationId: Array.from({ length: 16 }, (_, i) => i), applicationVersion: 1 };
+  const fd = { developerDataIndex: 0, fieldDefinitionNumber: 0, fitBaseTypeId: 0x84, fieldName: "Gradient", units: "%" };
+  const enc: any = new Encoder({ fieldDescriptions: { 0: { developerDataIdMesg: devId, fieldDescriptionMesg: fd } } } as any);
+  enc.onMesg(N.FILE_ID, { type: "activity", manufacturer: "development", product: 0, timeCreated: t });
+  enc.onMesg(N.DEVELOPER_DATA_ID, devId);
+  enc.onMesg(N.FIELD_DESCRIPTION, fd);
+  enc.onMesg(N.RECORD, { timestamp: t, power: 200, heartRate: 140, developerFields: { 0: 12 } });
+  enc.onMesg(N.SESSION, { timestamp: t, startTime: t, sport: "cycling" });
+
+  const out = decode(fixFitFile(enc.close(), DEVICE));
+  assert.equal(out.recordMesgs[0].power, 200);
+  assert.equal(out.recordMesgs[0].developerFields?.[0], 12);
+  assert.equal(out.sessionMesgs[0].avgPower, 200);
+});
+
+test("a field that can't be written is dropped, not fatal", () => {
+  const t = new Date("2026-11-28T08:00:00Z");
+  const logs: string[] = [];
+  const bytes = encodeAll(
+    [
+      { mesgNum: N.FILE_ID, mesg: { type: "activity", manufacturer: "garmin", product: 4536 } },
+      { mesgNum: N.RECORD, mesg: { timestamp: t, power: "not a number", heartRate: 140 } },
+      { mesgNum: N.RECORD, mesg: { timestamp: new Date(t.getTime() + 1000), power: 210, heartRate: 141 } },
+    ],
+    {},
+    (m) => logs.push(m),
+  );
+  const out = decode(bytes);
+  assert.equal(out.recordMesgs.length, 2);
+  assert.equal(out.recordMesgs[0].power, undefined);
+  assert.equal(out.recordMesgs[0].heartRate, 140);
+  assert.equal(out.recordMesgs[1].power, 210);
+  assert.ok(logs.some((l) => l.includes("dropped record.power")), logs.join("\n"));
+});
+
+test("describeError surfaces the nested SDK reason", () => {
+  const e = new Error("Could not write Message", { cause: { cause: { message: "could not find a developer field description" } } });
+  assert.match(describeError(e), /Could not write Message → could not find a developer field description/);
 });

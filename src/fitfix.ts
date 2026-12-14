@@ -93,9 +93,15 @@ export function fixFitFile(input: Uint8Array, device: Device, log: (msg: string)
   // Keep every message in file order. Expansion options are off so the
   // decoded values map straight back onto the original fields when re-encoded.
   const mesgs: { mesgNum: number; mesg: Mesg }[] = [];
+  // Developer fields (custom data an app adds) need their descriptions handed
+  // back to the encoder, or it can't write them
+  const fieldDescriptions: Record<string, { developerDataIdMesg: any; fieldDescriptionMesg: any }> = {};
   const { errors } = decoder.read({
     mesgListener: (mesgNum: number, mesg: any) => {
       mesgs.push({ mesgNum, mesg: mesg as Mesg });
+    },
+    fieldDescriptionListener: (key: any, developerDataIdMesg: any, fieldDescriptionMesg: any) => {
+      fieldDescriptions[String(key)] = { developerDataIdMesg, fieldDescriptionMesg };
     },
     expandSubFields: false,
     expandComponents: false,
@@ -139,7 +145,76 @@ export function fixFitFile(input: Uint8Array, device: Device, log: (msg: string)
   }
   log(`  → device: Garmin product ${device.product}, serial ${device.serialNumber}`);
 
-  const encoder = new Encoder();
-  for (const { mesgNum, mesg } of mesgs) encoder.onMesg(mesgNum, mesg as any);
+  return encodeAll(mesgs, fieldDescriptions, log);
+}
+
+/**
+ * Re-encodes every message. Each one is first tried on a throwaway encoder so a
+ * message the SDK can't write never leaves half a message in the real file.
+ * If one fails, the fields that can't be written are dropped (and logged); if
+ * it still fails, that message is skipped (and logged) rather than losing the ride.
+ */
+export function encodeAll(
+  mesgs: { mesgNum: number; mesg: Mesg }[],
+  fieldDescriptions: Record<string, { developerDataIdMesg: any; fieldDescriptionMesg: any }>,
+  log: (m: string) => void,
+): Uint8Array {
+  const newEncoder = () => new Encoder({ fieldDescriptions } as any) as any;
+  let probe = newEncoder();
+  const tryWrite = (mesgNum: number, mesg: Mesg) => {
+    try {
+      probe.onMesg(mesgNum, mesg);
+      return undefined;
+    } catch (e) {
+      probe = newEncoder(); // a failed write can leave the probe in a bad state
+      return describeError(e);
+    }
+  };
+
+  const name = (mesgNum: number) => (Profile.messages as any)[mesgNum]?.name ?? `message ${mesgNum}`;
+  const problems = new Map<string, number>(); // summary line → count
+  const note = (line: string) => problems.set(line, (problems.get(line) ?? 0) + 1);
+
+  const encoder = newEncoder();
+  for (const { mesgNum, mesg } of mesgs) {
+    let toWrite: Mesg | undefined = mesg;
+    const error = tryWrite(mesgNum, mesg);
+    if (error) {
+      const repaired: Mesg = { ...mesg };
+      for (const key of Object.keys(repaired)) {
+        if (key === "developerFields") continue;
+        const { [key]: value } = repaired;
+        if (tryWrite(mesgNum, { [key]: value })) {
+          delete repaired[key];
+          note(`dropped ${name(mesgNum)}.${key} (couldn't be written)`);
+        }
+      }
+      if (repaired.developerFields && tryWrite(mesgNum, repaired)) {
+        delete repaired.developerFields;
+        note(`dropped developer fields from ${name(mesgNum)}`);
+      }
+      const stillFails = tryWrite(mesgNum, repaired);
+      if (stillFails) {
+        note(`skipped ${name(mesgNum)}: ${stillFails}`);
+        toWrite = undefined;
+      } else {
+        toWrite = repaired;
+      }
+    }
+    if (toWrite) encoder.onMesg(mesgNum, toWrite);
+  }
+
+  for (const [line, count] of problems) log(`  ⚠ ${line}${count > 1 ? ` ×${count}` : ""}`);
   return encoder.close();
+}
+
+/** The SDK nests the real reason several levels down in `cause`. */
+export function describeError(e: unknown): string {
+  const parts: string[] = [];
+  let cur: any = e;
+  for (let depth = 0; cur && depth < 10; depth++) {
+    if (typeof cur.message === "string" && cur.message && !parts.includes(cur.message)) parts.push(cur.message);
+    cur = cur.cause;
+  }
+  return parts.join(" → ") || String(e);
 }

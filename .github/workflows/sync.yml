@@ -49,8 +49,9 @@ jobs:
           path: state
           key: sync-state-${{ github.run_id }}
 
+      # Dry runs: the fixed files to check. Failed rides: the original, to debug.
       - uses: actions/upload-artifact@v7
-        if: inputs.dry_run
+        if: always()
         with:
           name: fit-files
           path: out/

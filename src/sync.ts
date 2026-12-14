@@ -13,7 +13,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import * as mw from "./mywhoosh.ts";
 import * as garmin from "./garmin.ts";
-import { fixFitFile, type Device } from "./fitfix.ts";
+import { describeError, fixFitFile, type Device } from "./fitfix.ts";
 
 function required(name: string): string {
   const v = process.env[name];
@@ -102,8 +102,9 @@ async function main() {
   for (const act of [...activities].reverse()) {
     if (state[act.id] && !dryRun) continue;
     console.log(`\n${mw.describe(act)}`);
+    let raw: Uint8Array | undefined;
     try {
-      const raw = await mw.downloadFitFile(session.accessToken, act.activityFileId || act.id);
+      raw = await mw.downloadFitFile(session.accessToken, act.activityFileId || act.id);
       console.log(`  ✓ Downloaded ${raw.length} bytes`);
       const fixed = fixFitFile(raw, device, (s) => console.log("  " + s));
 
@@ -127,7 +128,13 @@ async function main() {
       uploaded++;
     } catch (e) {
       failed++;
-      console.log(`  ❌ ${(e as Error).message}`);
+      console.log(`  ❌ ${describeError(e)}`);
+      if (raw) {
+        // Keep the original so it can be attached to the run and looked at
+        await mkdir("out", { recursive: true });
+        await writeFile(join("out", `mw_${act.id}_original.fit`), raw);
+        console.log(`  Saved the original to out/ (attached to this run as fit-files)`);
+      }
     }
   }
 
