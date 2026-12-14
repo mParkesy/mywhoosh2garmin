@@ -1,0 +1,57 @@
+name: Sync MyWhoosh to Garmin
+
+on:
+  schedule:
+    - cron: "17 6 * * *" # 06:17 UTC daily (07:17 in winter / 08:17 in summer, Paris time)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: fix files and attach them to the run, don't upload"
+        type: boolean
+        default: false
+
+concurrency: sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Remembers which rides are already synced. If the cache is ever lost,
+      # Garmin rejects re-uploads as duplicates, so nothing is uploaded twice.
+      - uses: actions/cache/restore@v6
+        with:
+          path: state
+          key: sync-state-${{ github.run_id }}
+          restore-keys: sync-state-
+
+      - run: npm run sync
+        env:
+          MYWHOOSH_EMAIL: ${{ secrets.MYWHOOSH_EMAIL }}
+          MYWHOOSH_PASSWORD: ${{ secrets.MYWHOOSH_PASSWORD }}
+          GARMIN_OAUTH1: ${{ secrets.GARMIN_OAUTH1 }}
+          GARMIN_PRODUCT: "4536" # fenix 8
+          GARMIN_SERIAL: "3509955063"
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+
+      - uses: actions/cache/save@v6
+        if: always() && !inputs.dry_run
+        with:
+          path: state
+          key: sync-state-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v7
+        if: inputs.dry_run
+        with:
+          name: fit-files
+          path: out/
+          if-no-files-found: ignore

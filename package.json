@@ -1,0 +1,30 @@
+{
+  "name": "mywhoosh2garmin",
+  "version": "1.0.0",
+  "description": "Daily MyWhoosh -> Garmin Connect sync on GitHub Actions (port of jdelrue/mywoosh2garmin)",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "sync": "tsx src/sync.ts",
+    "garmin-login": "tsx scripts/garmin-login.ts",
+    "inspect": "tsx scripts/inspect.ts",
+    "fix": "tsx scripts/fix.ts",
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc"
+  },
+  "license": "GPL-3.0",
+  "dependencies": {
+    "@garmin/fitsdk": "^21.222.0",
+    "tsx": "^4.23.15"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^5.9.3"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}
