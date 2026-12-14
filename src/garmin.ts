@@ -91,10 +91,15 @@ class SSOSession {
 }
 
 // ---------------------------------------------------------------------------
-// Login (full SSO flow) — only needed once; the OAuth1 token lasts ~1 year
+// Login (full SSO flow, with optional MFA) — only needed once; the OAuth1 token lasts ~1 year
 // ---------------------------------------------------------------------------
 
-export async function login(email: string, password: string, domain = "garmin.com"): Promise<{ oauth1: OAuth1Token; oauth2: OAuth2Token }> {
+export async function login(
+  email: string,
+  password: string,
+  promptMfa?: () => Promise<string>,
+  domain = "garmin.com",
+): Promise<{ oauth1: OAuth1Token; oauth2: OAuth2Token }> {
   const consumer = await fetchConsumer();
   const sess = new SSOSession();
 
@@ -124,10 +129,25 @@ export async function login(email: string, password: string, domain = "garmin.co
     new URLSearchParams({ username: email, password, embed: "true", _csrf: csrf[1] }),
   );
 
-  const title = body.match(/<title>(.+?)<\/title>/)?.[1];
+  let title = body.match(/<title>(.+?)<\/title>/)?.[1];
   if (!title) throw new Error("no title in response — login may have failed");
-  if (title.includes("MFA")) throw new Error("Garmin MFA is enabled — not supported (same as the original app)");
-  if (title !== "Success") throw new Error(`Garmin login failed: "${title}" (check credentials)`);
+
+  // Two-factor sign-in: Garmin shows an "Enter MFA code" page (same flow as garth)
+  if (title.includes("MFA")) {
+    if (!promptMfa) throw new Error("Garmin MFA is enabled — run `npm run garmin-login` to sign in with your code");
+    const mfaCsrf = body.match(/name="_csrf"\s+value="(.+?)"/);
+    if (!mfaCsrf) throw new Error("CSRF token not found on the MFA page");
+    const code = (await promptMfa()).replace(/\s+/g, "");
+    body = await sess.request(
+      "POST",
+      `${ssoBase}/sso/verifyMFA/loginEnterMfaCode?${signinParams}`,
+      new URLSearchParams({ "mfa-code": code, embed: "true", _csrf: mfaCsrf[1], fromPage: "setupEnterMfaCode" }),
+    );
+    title = body.match(/<title>(.+?)<\/title>/)?.[1];
+    if (!title) throw new Error("no title in MFA response — the code may have been rejected");
+  }
+
+  if (title !== "Success") throw new Error(`Garmin login failed: "${title}" (check credentials or MFA code)`);
 
   const ticket = body.match(/embed\?ticket=([^"]+)"/)?.[1];
   if (!ticket) throw new Error("ticket not found in response");

@@ -37,7 +37,7 @@ const email = process.env.GARMIN_EMAIL || (await ask("Garmin email: "));
 const password = process.env.GARMIN_PASSWORD || (await ask("Garmin password: ", true));
 
 console.log("Logging in to Garmin…");
-const { oauth1 } = await login(email, password);
+const { oauth1 } = await login(email, password, () => ask("Garmin MFA code (check your email or authenticator app): "));
 const token = JSON.stringify(oauth1);
 console.log("✓ Logged in");
 
