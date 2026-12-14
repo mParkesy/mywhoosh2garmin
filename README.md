@@ -41,7 +41,7 @@ You need Node 22+ on your own machine, for the one-off Garmin login.
    ```bash
    npm run inspect -- mw_123_original.fit mw_123_fixed.fit
    ```
-5. **Run it for real** by running the workflow again without Dry run. After that it runs daily at 06:17 UTC.
+5. **Run it for real** by running the workflow again without Dry run. After that it runs daily at 9pm UK time.
 
 Your watch's product ID and serial number are set in `.github/workflows/sync.yml`.
 
